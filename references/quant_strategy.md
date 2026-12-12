@@ -1,6 +1,6 @@
-# Q2.0：题材地位、量价承接与短线买卖策略
+# Q2.1 题材地位、量价承接与破位收回
 
-版本：Q2.0-research，2026-10-08。**以下权重、窗口和阈值是预先声明的研究假设，不是拟合结果、实盘授权或胜率预测。** 实际使用先核验数据，策略验证与订单执行另行完成。
+默认版本 **Q2.1-research（2026-12-12）**。Q2.0-research 仅保留旧快照回放和基线对照。新买须同时通过原门槛和第 5.1 节的破位收回 B。所有阈值均为研究假设，完整策略的净期望仍需独立验证。
 
 ## 目录
 
@@ -138,17 +138,26 @@ L2只作为预注册的独立增强实验，不凭临时观察改权重；增加
 - 新信号只在10:10至14:20的已结束bar产生；每只股票每天最多一笔入场、同一账户最多一笔未平仓，不加仓/摊平。先关闭尾盘竞价、深水、炸板回接和高位追涨。
 - 最后一个回测交易日不新买。停止/取消买单条件在研究前写清；没有信号允许零交易。
 
+#### Q2.1 破位收回 B（红盘、绿盘都要检查）
+
+按 8 根已结束的 5 分钟线，固定 U1—U3、D1—D3、R1—R2。U3 收盘高于 U1 开盘，D3 收盘低于 U3 收盘。8 根都需有正成交量、正振幅和有效的分时量模板。按 R2 收盘相对昨收决定红绿盘，两个支撑的来源和取法必须提前确定。禁止倒推支撑、事后切换场景或放宽风险否决。
+
+1. 在 D1 至 D3 中找**第一根**最低价 ≤ S−0.01 元的 K 线 k。其前一根收盘须 ≥ S，D 段最低价须 ≥ S−0.20 ATR20。仅碰线、从线下反弹、跳过第一次失败去选第二次，都不能认定通过。
+2. k 或紧随其后的那根须收于 S 或以上。若 k 为 D3，允许 R1 收回。从 k 的下一根至 R2，**每根收盘 ≥ S 且每根最低价 ≥ k 的最低价**。即使 k 当根收回，之后失守也算失败。
+3. R2 收盘高于 R1 收盘，且末根 CLV ≥ 0.65。还须满足原价格结构，包括 R2 收盘不低于 R1 最高、两根 R 均不再破 D 低点。首根破位后的成交量衰减只作观察，不能替代 x、y 和 A 的原门槛。
+4. `B.passed` 仅表示破位、守位和收盘恢复路径成立。上推、回踩、R2 突破 R1 高点、量能、题材及风险由其他门槛独立检查，以整体 `decision` 为准。不得推断挂撤单、止损盘来源或对手身份。VWAP 与成交量分布峰值 POC 不同。B 不通过则观察，资料不足则等待，硬否决优先。B 只约束新买，不能撤销已有卖出意图。
+
 ### 5.2 红盘回踩确认
 
-1. U段净上涨，D段相对U末收盘回落；支撑S在D开始前冻结。可用U结束时的当日VWAP，或盘前/更早已确认的平台，只能按预定规则选一种。
+1. 支撑 S 固定为 U3 结束时的当日累计 VWAP，按未舍入值比较。仅有代理均价须明确标注。检查第 5.1 节的 B。
 2. D最低≥S−0.20ATR，不能出现连续两根D收盘<S−0.10ATR；D至少一次相邻低点稳定，且满足A分项门槛。
-3. 两根R收盘递增，最后R低点不破D最低，最后R收盘≥前R最高；两根R均收于各自当日VWAP之上。
+3. 两根R收盘递增，两根R低点均不破D最低，最后R收盘≥前R最高。两根R收盘均不低于各自当日VWAP。
 4. 最后收盘相对前收≥0，且涨幅对应价差≤0.75ATR；高于当前VWAP不超过0.35ATR。I≥70、A≥70。
 5. 固定失效位`S_stop=min(D低点)−0.10ATR`。拟入场价到止损距离>3个价位且≤0.80ATR；距离已知压力不足以支持净RR≥2，不入场。
 
 ### 5.3 强地位绿盘修复
 
-1. 支撑在D开始前冻结，按预设优先级采用除息修正的前日低点、开盘价或更早确认的平台，不能临时选距离现价最近的线。
+1. 支撑 S 固定为已按当时生效的除权除息信息修正的前一交易日低点，盘前冻结。检查第 5.1 节的 B。
 2. D/R回踩、稳定和恢复结构同上，但不要求两根R都回到VWAP；禁止在连续创新低时接刀。
 3. 收盘仍在前收下方，水下价差≤0.75ATR；I≥80、韧性分位≥70、A≥80且D两次低点都稳定。T和当前主题门槛不豁免。
 4. 固定止损/净RR同红盘，预期是次日修复；当日未翻红不能自动加仓。
@@ -195,6 +204,10 @@ T+1下买入日止损触发只能记录待卖意图，在最早可卖时重新�
 - 建议累计至少100轮整轮交易并覆盖多个主题及涨/震荡/跌环境；这是报告稳健性的研究目标，不是100轮即可证明有效。数据不足就写“探索性证据”，不硬套置信度。
 - 删除未来尾部重跑，检查早期特征/信号/订单完全不变；对盘后资金、成员生效时间、支撑冻结、T+1、除权、费用和仓位逐笔断言。
 
+### 破位收回的对照检验
+
+保持交易池、时段、账户、成本、执行和退出不变，分别比较原基线与增加 B 后的结果。另在相同的基线成交中展示 B 保留与剔除两组，区分筛选变化与持仓冲突。报告覆盖率、入场日数、分阶段净期望、最大单笔贡献、加倍滑点及按日期聚类的区间。历史题材或相对恢复分位缺失时，单列代理试验，严禁把代理结果解释为完整 Q2.1 的胜率或个股概率。
+
 ### 判断是否值得晋级
 
 同时报告整轮净胜率（盈亏=0单列）、净期望、平均盈亏比、盈亏因子、最大回撤、成本敏感性、隔夜尾部亏损、资金使用率、零交易股票、最大盈利贡献和日期/主题集中度。分批卖出不拆成多笔“胜利”。
@@ -213,17 +226,19 @@ JSON文件或stdin输入；全部价格单位元，量单位股，比例为小�
 
 必需对象/字段：
 
-- `version="Q2.0-research"`，`setup="red_pullback"或"green_reclaim"`，`asof`，`data_level="L1"或"L2"`。
+- 新快照用 `version="Q2.1-research"`，`setup="red_pullback"或"green_reclaim"`，`asof`，`data_level="L1"或"L2"`。只有明确请求旧版对照时才输入 `version="Q2.0-research"`，沿用旧版支撑规则并输出旧版本号，不检查 B。
 - `timestamps`：`daily_available_at`（须早于当日），`membership_available_at`（须早于当日盘前冻结），`snapshot_available_at`（≤asof且≥末bar结束），`support_frozen_at`（≤U末bar结束）。辅助`feature_available_at`字典中所有时间也须≤asof。
-- `universe`：`members`、`valid_members`、`ranking_themes`、`point_in_time_membership=true`、非空`membership_source`。成员至少10、覆盖≥90%、排名主题≥20。
+- `universe` 包含 `members`、`valid_members`、`ranking_themes`、`point_in_time_membership=true` 和非空字符串 `membership_source`。有效成员至少10只，覆盖至少90%，排名主题至少20个。
 - `prior`：`theme_rs3_rank`、`theme_breadth`、`theme_above_ma10`、`theme_persistence`；`rs5_rank`、`rs1_rank`、`amount_share_rank`、`resilience_rank`；`atr20`、`prev_close`、`median_amount20`。韧性/ATR/量模板已按原始数据算好并留审计链。
 - `intraday`：`theme_excess_return`、`theme_breadth`、`market_breadth`、`market_below_vwap_and_negative`（bool）、`relative_recovery_rank`。取同一信号截止时点。
-- `bars`：正好8个，按时间递增，每个含`end`、`open/high/low/close`、`volume`、`seasonal_volume`（先前20日同时段量中位数）、`vwap`（截至该bar的全天累计真实或代理均价）。同日连续5分钟，允许午休跳转。
-- `support`：`price`、`source`非空；支撑须先冻结。`vwap_kind="actual"或"proxy"`。
+- `bars` 取最近8根已收线，按时间递增，每根含 `end`、`open/high/low/close`、`volume`、`seasonal_volume`（先前20日同时段量中位数）、`vwap`（截至该根的当日累计真实或代理均价）。同日连续5分钟，允许午休跳转。Q2.1 要求 `0 ≤ asof − 末根结束时间 < 5分钟`，下一根结束后必须刷新。
+- `support` 包含 `price` 与 `source`，另填 `vwap_kind="actual"或"proxy"`。Q2.1 红盘使用 `source="u3_vwap"`，价格等于 `bars[2].vwap`，冻结时刻等于 `bars[2].end`。绿盘使用 `source="prev_low_adjusted"`，价格等于另传的正数 `prior.prev_low_adjusted`，冻结时间不早于日线可用时间且早于当日 09:30。来源、校正口径与实际可知时点仍须外部审计。
 - `risk`：`net_rr`（计划股数及两路径成本算后）、`overnight_risk_checked`和`events_permissions_checked`（都为bool）。这两个标志仅代表调用者完成审核，不是脚本自动验证。
 - `flags`可省略为空数组；支持数据标志`stale_quote/timestamp_missing/insufficient_data/future_information/membership_unverifiable`，否决`theme_decline/support_broken/liquidity_trap/major_event_risk/auction_below_expectation/final_day_no_entry`。人工标志必须有审计证据。
 
-示例与失效案例在`test_quant_snapshot.py`的**合成夹具**中。测试不是市场回测。运行：
+完成结构计算后，新版输出 `B` 对象，其中包含 `passed`、`support`、`source`、`frozen_at`、`break_at`、`break_low`、`depth_atr`、`reclaim_at`、`clv`、`reasons`。时间为 K 线结束时间。缺少下穿或及时收回时对应时刻为空。数据门槛和前置否决可提前返回，不能把缺失 B 当作通过。不能用 A* 横截面代理代替规定的题材分位。
+
+示例与失效案例在`test_quant_snapshot.py`的合成夹具中。运行方法如下。
 
 ```text
 python -X utf8 -B scripts/score_quant_snapshot.py snapshot.json

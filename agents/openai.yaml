@@ -1,4 +1,4 @@
 interface:
   display_name: "A股短线买卖点分析"
-  short_description: "用分时结构、预期差与资金承接制定A股短线条件化买卖计划"
-  default_prompt: "Use $a-stock-shortline-trading to analyze this A-share short-term setup and give conditional buy, sell, invalidation, and risk rules."
+  short_description: "结合题材地位、量价承接与破位收回，制定A股短线买卖和风险计划"
+  default_prompt: "使用 $a-stock-shortline-trading 按 Q2.1 检查题材、地位、承接与破位收回，给出入场条件、失效位和次日退出预案。"

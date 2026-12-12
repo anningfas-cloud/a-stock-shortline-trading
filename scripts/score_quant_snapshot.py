@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Q2.0 research candidate screening, not an execution/backtest engine.
+"""Q2.1 research candidate screening, with explicit Q2.0 replay support.
 
 Input: audited point-in-time ranks plus eight closed 5-minute bars.
 See references/quant_strategy.md for units, provenance and trading rules.
@@ -16,7 +16,9 @@ from pathlib import Path
 from statistics import mean
 from typing import Any
 
-VERSION = "Q2.0-research"
+VERSION = "Q2.1-research"
+LEGACY = "Q2.0-research"
+EPS = 1e-7  # Price comparisons in yuan, well below the 0.01 tick.
 DATA_FLAGS = {
     "stale_quote", "timestamp_missing", "insufficient_data",
     "future_information", "membership_unverifiable",
@@ -86,9 +88,39 @@ def response(decision: str, reasons: list[str], **extra: Any) -> dict:
     return {"version": VERSION, "decision": decision, "reasons": reasons, **extra}
 
 
+def reclaim_evidence(bars: list[dict], ends: list[datetime], support: float,
+                     atr: float, clv: float) -> dict:
+    """Evaluate the first qualifying pierce only. A later dip cannot rescue it."""
+    cut = next((i for i in range(3, 6) if bars[i]["low"] <= support - .01 + EPS), None)
+    out = {"passed": False, "support": support, "break_at": None, "reclaim_at": None,
+           "break_low": None, "depth_atr": None, "clv": round(clv, 6), "reasons": []}
+    if cut is None:
+        out["reasons"].append("no_one_tick_break")
+        return out
+    low = bars[cut]["low"]
+    out.update(break_at=ends[cut].isoformat(), break_low=low,
+               depth_atr=round((support - low) / atr, 6))
+    for i in (cut, cut + 1):
+        if bars[i]["close"] >= support - EPS:
+            out["reclaim_at"] = ends[i].isoformat()
+            break
+    checks = {
+        "already_below_support": bars[cut - 1]["close"] >= support - EPS,
+        "break_too_deep": min(b["low"] for b in bars[3:6]) >= support - .20 * atr - EPS,
+        "late_reclaim": out["reclaim_at"] is not None,
+        "support_lost_again": all(b["close"] >= support - EPS for b in bars[cut + 1:]),
+        "new_low_after_break": all(b["low"] >= low - EPS for b in bars[cut + 1:]),
+        "recovery_not_rising": bars[7]["close"] > bars[6]["close"],
+        "weak_reclaim_close": clv >= .65 - 1e-12,
+    }
+    out["reasons"] = [k for k, ok in checks.items() if not ok]
+    out["passed"] = not out["reasons"]
+    return out
+
+
 def _score(data: dict) -> dict:
-    if data.get("version") != VERSION:
-        raise ValueError(f"version must be {VERSION}")
+    fusion = data["version"] == VERSION
+    tol = EPS if fusion else 0.0
     setup = data.get("setup")
     if setup not in {"red_pullback", "green_reclaim"}:
         raise ValueError("Only red_pullback and green_reclaim are enabled")
@@ -122,9 +154,10 @@ def _score(data: dict) -> dict:
             raise DataGate("insufficient_data", f"{name} violates the prior-day frozen-pool rule")
 
     universe = obj(data.get("universe"), "universe")
-    if not boolean(universe, "point_in_time_membership") or not str(
-        universe.get("membership_source", "")
-    ).strip():
+    source = universe.get("membership_source")
+    if not boolean(universe, "point_in_time_membership") or not (
+        isinstance(source, str) and source.strip()
+    ):
         raise DataGate("membership_unverifiable", "No audited historical membership")
     counts = [number(universe, name, 1) for name in (
         "members", "valid_members", "ranking_themes",
@@ -182,24 +215,38 @@ def _score(data: dict) -> dict:
         minutes.append(trading_minute(end))
     if any(b - a != 5 for a, b in zip(minutes, minutes[1:])):
         raise DataGate("insufficient_data", "Missing/duplicate/noncontiguous bars")
-    if asof - ends[-1] > timedelta(minutes=5):
-        raise DataGate("stale_quote", "Decision snapshot older than one signal bar")
+    lag = asof - ends[-1]
+    if lag > timedelta(minutes=5) or (fusion and lag == timedelta(minutes=5)):
+        raise DataGate("stale_quote", "Use the latest completed signal bar")
     if times["snapshot_available_at"] < ends[-1]:
         raise DataGate("future_information", "Snapshot claims availability before bar close")
     if times["support_frozen_at"] > ends[2]:
         raise DataGate("future_information", "Support chosen after pullback started")
     support = obj(data.get("support"), "support")
     S = number(support, "price", 0)
-    if S <= 0 or not str(support.get("source", "")).strip():
+    if S <= 0 or not isinstance(support.get("source"), str) or not support["source"].strip():
         raise DataGate("insufficient_data", "Frozen support and source are required")
     if data.get("vwap_kind") not in {"actual", "proxy"}:
         raise DataGate("insufficient_data", "vwap_kind must be actual or proxy")
+
+    if fusion:
+        frozen = times["support_frozen_at"]
+        if setup == "red_pullback":
+            if (support["source"] != "u3_vwap" or frozen != ends[2]
+                    or abs(S - bars[2]["vwap"]) > EPS):
+                raise DataGate("insufficient_data", "Red support must match VWAP frozen at U3")
+        else:
+            prev_low = number(prior, "prev_low_adjusted", 0)
+            if (support["source"] != "prev_low_adjusted" or prev_low <= 0
+                    or abs(S - prev_low) > EPS or frozen < times["daily_available_at"]
+                    or frozen >= asof.replace(hour=9, minute=30, second=0, microsecond=0)):
+                raise DataGate("insufficient_data", "Green support requires the adjusted prior low frozen before open")
 
     U, D, R = bars[:3], bars[3:6], bars[6:]
     normalized = [b["volume"] / b["seasonal_volume"] for b in bars]
     x = mean(normalized[3:6]) / mean(normalized[:3])
     y = mean(normalized[6:]) / mean(normalized[3:6])
-    stable_count = sum(b["low"] >= a["low"] - 0.05 * atr for a, b in zip(D, D[1:]))
+    stable_count = sum(b["low"] >= a["low"] - 0.05 * atr - tol for a, b in zip(D, D[1:]))
     span = R[-1]["high"] - R[-1]["low"]
     if span <= 0:
         raise DataGate("insufficient_data", "Flat last bar cannot confirm recovery")
@@ -234,8 +281,11 @@ def _score(data: dict) -> dict:
         "ratios": {"pullback_volume": round(x, 6), "rebound_volume": round(y, 6)},
         "vwap_kind": data["vwap_kind"],
     }
-    support_break = min(b["low"] for b in D) < S - .20 * atr or any(
-        a["close"] < S - .10 * atr and b["close"] < S - .10 * atr
+    if fusion:
+        metadata["B"] = reclaim_evidence(bars, ends, S, atr, clv)
+        metadata["B"].update(source=support["source"], frozen_at=times["support_frozen_at"].isoformat())
+    support_break = min(b["low"] for b in D) < S - .20 * atr - tol or any(
+        a["close"] < S - .10 * atr - tol and b["close"] < S - .10 * atr - tol
         for a, b in zip(D, D[1:])
     )
     if support_break or close <= stop:
@@ -261,25 +311,32 @@ def _score(data: dict) -> dict:
                                    and R[-1]["low"] >= min(b["low"] for b in D)),
         "pullback_not_shrinking": x <= .85,
         "rebound_volume_weak": y >= 1.10,
-        "last_close_weak": clv >= .65,
+        "last_close_weak": clv >= .65 - (1e-12 if fusion else 0),
         "relative_recovery_weak": relative >= 60,
         "risk_reward_below_2": net_rr >= 2,
-        "stop_distance_invalid": 0.03 < close - stop <= .80 * atr,
+        "stop_distance_invalid": (0.03 + EPS < close - stop <= .80 * atr + EPS
+                                  if fusion else 0.03 < close - stop <= .80 * atr),
     }
     if setup == "red_pullback":
         checks.update({
             "identity_below_70": I >= 70, "absorption_below_70": A >= 70,
             "low_stability_insufficient": stable_count >= 1,
             "initial_rally_missing": U[-1]["close"] > U[0]["open"],
-            "not_low_red_zone": 0 <= close - prev_close <= .75 * atr,
-            "vwap_not_reclaimed": all(b["close"] >= b["vwap"] for b in R),
-            "overextended_from_vwap": close - R[-1]["vwap"] <= .35 * atr,
+            "not_low_red_zone": 0 <= close - prev_close <= .75 * atr + tol,
+            "vwap_not_reclaimed": all(b["close"] >= b["vwap"] - tol for b in R),
+            "overextended_from_vwap": close - R[-1]["vwap"] <= .35 * atr + tol,
         })
     else:
         checks.update({
             "identity_below_80": I >= 80, "resilience_below_70": resilience >= 70,
             "absorption_below_80": A >= 80, "low_stability_insufficient": stable_count == 2,
-            "not_shallow_green_zone": -.75 * atr <= close - prev_close < 0,
+            "not_shallow_green_zone": -.75 * atr - tol <= close - prev_close < 0,
+        })
+    if fusion:
+        checks.update({
+            "initial_rally_missing": U[-1]["close"] > U[0]["open"],
+            "flat_bar": all(b["high"] > b["low"] for b in bars),
+            "break_reclaim_missing": metadata["B"]["passed"],
         })
     reasons.extend(name for name, passed in checks.items() if not passed)
     metadata["net_rr_input"] = net_rr
@@ -290,10 +347,17 @@ def _score(data: dict) -> dict:
 
 
 def score_snapshot(data: Any) -> dict:
+    version = VERSION
     try:
-        return _score(obj(data, "input"))
+        data = obj(data, "input")
+        version = data.get("version")
+        if version not in (VERSION, LEGACY):
+            raise ValueError(f"version must be {VERSION} or {LEGACY}")
+        result = _score(data)
     except DataGate as exc:
-        return response("等待数据", [exc.reason], detail=str(exc))
+        result = response("等待数据", [exc.reason], detail=str(exc))
+    result["version"] = version
+    return result
 
 
 def main() -> int:

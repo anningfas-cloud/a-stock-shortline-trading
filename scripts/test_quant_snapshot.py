@@ -50,6 +50,154 @@ def fixture():
     }
 
 
+def fusion_fixture(green=False):
+    data = fixture()
+    data["version"] = "Q2.1-research"
+    if green:
+        data["setup"] = "green_reclaim"
+        data["support"]["source"] = "prev_low_adjusted"
+        data["prior"].update(prev_low_adjusted=10.12, prev_close=10.35)
+        data["timestamps"]["support_frozen_at"] = "2026-09-10T09:00:00+08:00"
+    else:
+        data["support"]["source"] = "u3_vwap"
+        data["bars"][2]["vwap"] = data["support"]["price"]
+    return data
+
+
+class FusionTests(unittest.TestCase):
+    def test_both_setups_and_same_bar_reclaim(self):
+        for green in (False, True):
+            data = fusion_fixture(green)
+            r = score_snapshot(data)
+            self.assertTrue(r["decision"].startswith("候选通过"), r)
+            self.assertEqual(r["version"], "Q2.1-research")
+            self.assertTrue(r["B"]["passed"])
+            self.assertEqual(r["B"]["break_at"], data["bars"][3]["end"])
+            self.assertEqual(r["B"]["reclaim_at"], r["B"]["break_at"])
+            self.assertAlmostEqual(r["B"]["depth_atr"], .04)
+            self.assertNotIn("win_rate", r)
+
+    def test_touch_and_sub_tick_do_not_count(self):
+        for low in (10.12, 10.115):
+            d = fusion_fixture()
+            for bar in d["bars"][3:6]:
+                bar["low"] = low
+            r = score_snapshot(d)
+            self.assertEqual(r["decision"], "观察/不入场")
+            self.assertIn("no_one_tick_break", r["B"]["reasons"])
+            d["version"] = "Q2.0-research"
+            old = score_snapshot(d)
+            self.assertTrue(old["decision"].startswith("候选通过"))
+            self.assertEqual(old["version"], d["version"])
+            self.assertNotIn("B", old)
+
+    def test_one_tick_d3_reclaims_on_r1(self):
+        d = fusion_fixture()
+        bars = d["bars"]
+        bars[3]["low"] = bars[4]["low"] = 10.13
+        bars[5].update(low=10.11, close=10.11)
+        bars[6].update(open=10.11, low=10.11)
+        r = score_snapshot(d)
+        self.assertEqual(r["B"]["reclaim_at"], bars[6]["end"])
+        self.assertTrue(r["decision"].startswith("候选通过"), r)
+
+    def test_failed_first_attempt_not_replaced_by_later_recovery(self):
+        d = fusion_fixture()
+        d["bars"][3]["close"] = 10.11
+        d["bars"][4]["close"] = 10.11
+        r = score_snapshot(d)
+        self.assertIn("late_reclaim", r["B"]["reasons"])
+        self.assertIsNone(r["B"]["reclaim_at"])
+        self.assertEqual(r["decision"], "观察/不入场")
+        d["bars"][3]["close"] = 10.14
+        self.assertIn("support_lost_again", score_snapshot(d)["B"]["reasons"])
+
+    def test_no_new_low_including_first_recovery_bar(self):
+        for i in (4, 5, 6, 7):
+            d = fusion_fixture()
+            d["bars"][i]["low"] = 10.09
+            r = score_snapshot(d)
+            self.assertEqual(r["decision"], "观察/不入场")
+            self.assertIn("new_low_after_break", r["B"]["reasons"])
+
+    def test_downside_limit_inclusive_and_hard_veto(self):
+        d = fusion_fixture()
+        d["bars"][3]["low"] = 10.02
+        self.assertTrue(score_snapshot(d)["B"]["passed"])
+        d["bars"][3]["low"] = 10.01
+        r = score_snapshot(d)
+        self.assertIn("break_too_deep", r["B"]["reasons"])
+        self.assertEqual(r["decision"], "回避")
+
+    def test_frozen_source_price_and_timing(self):
+        for green in (False, True):
+            for field in ("price", "source", "time"):
+                d = fusion_fixture(green)
+                if field == "time":
+                    d["timestamps"]["support_frozen_at"] = d["bars"][1]["end"]
+                elif field == "price":
+                    d["support"]["price"] += .01
+                else:
+                    d["support"]["source"] = "arbitrary"
+                self.assertEqual(score_snapshot(d)["decision"], "等待数据")
+        d = fusion_fixture(True)
+        del d["prior"]["prev_low_adjusted"]
+        self.assertEqual(score_snapshot(d)["decision"], "等待数据")
+
+    def test_previous_close_must_be_above_or_equal(self):
+        d = fusion_fixture()
+        d["bars"][2].update(low=10.10, close=10.11)
+        self.assertIn("already_below_support", score_snapshot(d)["B"]["reasons"])
+
+    def test_reclaim_cannot_override_other_gates(self):
+        d = fusion_fixture()
+        d["risk"]["net_rr"] = 1.99
+        r = score_snapshot(d)
+        self.assertTrue(r["B"]["passed"])
+        self.assertIn("risk_reward_below_2", r["reasons"])
+        d["flags"] = ["support_broken"]
+        self.assertEqual(score_snapshot(d)["decision"], "回避")
+        d["flags"] = ["future_information"]
+        self.assertEqual(score_snapshot(d)["decision"], "等待数据")
+        d = fusion_fixture(True)
+        d["bars"][0].update(open=10.22, high=10.25)
+        self.assertIn("initial_rally_missing", score_snapshot(d)["reasons"])
+
+    def test_flat_up_bar_cannot_pass(self):
+        d = fusion_fixture()
+        d["bars"][1].update(open=10.18, high=10.18, low=10.18)
+        self.assertIn("flat_bar", score_snapshot(d)["reasons"])
+
+    def test_latest_closed_bar_and_end_of_entry_window(self):
+        d = fusion_fixture()
+        end = datetime.fromisoformat("2026-09-10T14:20:00+08:00")
+        for i, bar in enumerate(d["bars"]):
+            bar["end"] = (end - timedelta(minutes=(7-i)*5)).isoformat()
+        d["timestamps"]["support_frozen_at"] = d["bars"][2]["end"]
+        d["timestamps"]["snapshot_available_at"] = d["asof"] = end.isoformat()
+        self.assertTrue(score_snapshot(d)["decision"].startswith("候选通过"))
+        d["asof"] = (end + timedelta(minutes=5)).isoformat()
+        self.assertIn("stale_quote", score_snapshot(d)["reasons"])
+
+    def test_membership_needs_a_real_source_string(self):
+        for value in (None, False, [], {}, 1, "  "):
+            d = fusion_fixture()
+            d["universe"]["membership_source"] = value
+            self.assertIn("membership_unverifiable", score_snapshot(d)["reasons"])
+
+    def test_inclusive_atr_boundaries_do_not_change_the_color(self):
+        for green in (False, True):
+            d = fusion_fixture(green)
+            d["prior"].update(atr20=.4, prev_close=10.55 if green else 9.95)
+            d["bars"][-1]["vwap"] = 10.11
+            self.assertTrue(score_snapshot(d)["decision"].startswith("候选通过"))
+            d["prior"]["prev_close"] = 10.56 if green else 9.94
+            self.assertEqual(score_snapshot(d)["decision"], "观察/不入场")
+        d = fusion_fixture(True)
+        d["prior"]["prev_close"] = d["bars"][-1]["close"]
+        self.assertIn("not_shallow_green_zone", score_snapshot(d)["reasons"])
+
+
 class QuantTests(unittest.TestCase):
     def setUp(self):
         self.data = fixture()
