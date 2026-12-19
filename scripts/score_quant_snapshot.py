@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Q2.1 research candidate screening, with explicit Q2.0 replay support.
+"""Q2.2 research screening; unchanged Q2.1 rules with Q2.0/Q2.1 replay.
 
 Input: audited point-in-time ranks plus eight closed 5-minute bars.
 See references/quant_strategy.md for units, provenance and trading rules.
@@ -16,7 +16,8 @@ from pathlib import Path
 from statistics import mean
 from typing import Any
 
-VERSION = "Q2.1-research"
+VERSION = "Q2.2-research"
+Q21 = "Q2.1-research"
 LEGACY = "Q2.0-research"
 EPS = 1e-7  # Price comparisons in yuan, well below the 0.01 tick.
 DATA_FLAGS = {
@@ -119,7 +120,7 @@ def reclaim_evidence(bars: list[dict], ends: list[datetime], support: float,
 
 
 def _score(data: dict) -> dict:
-    fusion = data["version"] == VERSION
+    fusion = data["version"] in (VERSION, Q21)
     tol = EPS if fusion else 0.0
     setup = data.get("setup")
     if setup not in {"red_pullback", "green_reclaim"}:
@@ -351,8 +352,8 @@ def score_snapshot(data: Any) -> dict:
     try:
         data = obj(data, "input")
         version = data.get("version")
-        if version not in (VERSION, LEGACY):
-            raise ValueError(f"version must be {VERSION} or {LEGACY}")
+        if version not in (VERSION, Q21, LEGACY):
+            raise ValueError(f"version must be {VERSION}, {Q21}, or {LEGACY}")
         result = _score(data)
     except DataGate as exc:
         result = response("等待数据", [exc.reason], detail=str(exc))

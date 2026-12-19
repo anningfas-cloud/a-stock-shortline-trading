@@ -1,6 +1,6 @@
-# Q2.1 题材地位、量价承接与破位收回
+# Q2.2 题材地位、量价承接与破位收回
 
-默认版本 **Q2.1-research（2026-12-12）**。Q2.0-research 仅保留旧快照回放和基线对照。新买须同时通过原门槛和第 5.1 节的破位收回 B。所有阈值均为研究假设，完整策略的净期望仍需独立验证。
+默认版本 **Q2.2-research（2026-12-19）**，新增取数适配，以下 Q2.1 评分和运行门槛不变。旧 Q2.1 输入可原样回放。Q2.0-research 仅保留旧快照回放和基线对照。新买须同时通过原门槛和第 5.1 节的破位收回 B。所有阈值均为研究假设，完整策略的净期望仍需独立验证。
 
 ## 目录
 
@@ -226,7 +226,7 @@ JSON文件或stdin输入；全部价格单位元，量单位股，比例为小�
 
 必需对象/字段：
 
-- 新快照用 `version="Q2.1-research"`，`setup="red_pullback"或"green_reclaim"`，`asof`，`data_level="L1"或"L2"`。只有明确请求旧版对照时才输入 `version="Q2.0-research"`，沿用旧版支撑规则并输出旧版本号，不检查 B。
+- 新快照用 `version="Q2.2-research"`（也接受 Q2.1-research 回放），`setup="red_pullback"或"green_reclaim"`，`asof`，`data_level="L1"或"L2"`。只有明确请求旧版对照时才输入 `version="Q2.0-research"`，沿用旧版支撑规则并输出旧版本号，不检查 B。
 - `timestamps`：`daily_available_at`（须早于当日），`membership_available_at`（须早于当日盘前冻结），`snapshot_available_at`（≤asof且≥末bar结束），`support_frozen_at`（≤U末bar结束）。辅助`feature_available_at`字典中所有时间也须≤asof。
 - `universe` 包含 `members`、`valid_members`、`ranking_themes`、`point_in_time_membership=true` 和非空字符串 `membership_source`。有效成员至少10只，覆盖至少90%，排名主题至少20个。
 - `prior`：`theme_rs3_rank`、`theme_breadth`、`theme_above_ma10`、`theme_persistence`；`rs5_rank`、`rs1_rank`、`amount_share_rank`、`resilience_rank`；`atr20`、`prev_close`、`median_amount20`。韧性/ATR/量模板已按原始数据算好并留审计链。
